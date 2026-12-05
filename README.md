@@ -164,6 +164,40 @@ BillDog.reset()
 
 Paywalls render through **`billdog-compose`** (the `PaywallScreen` composable / `presentPaywall(...)`) or the **`billdog-webview`** fallback renderer.
 
+### SDK events
+
+`BillDogEventBus.subscribe(eventType) { event -> }` delivers the SDK's own
+events in-process (`BillDogEventBus.EventTypes`). `purchase_failed` carries
+`error_code` (the wire code: `STORE_ERROR`, `NETWORK_ERROR`, `REAUTH_REQUIRED`,
+…) next to `error`; a failed restore is `restore_failed` (`error_code`,
+`message`; bus only, analytics does not record it); a checkout link that did
+not end in a redeemed token is `web_checkout_failed` with a `reason`.
+
+### Web checkout
+
+`BillDog.purchaseViaWeb(context, productId, appUserId)`, a paywall's web
+checkout and a paywall's custom checkout follow Google Play's external purchase
+rules. Google Play needs a billing program for every link-out, the US included,
+so web checkout is unavailable until you enrol in Play Console and BillDog
+support turns on external purchase compliance for your app. With it on, Play's
+information dialog is shown first; declining it fails the call with
+`ExternalPurchaseCancelledException` and the paywall reports a cancel. When web
+checkout is unavailable, nothing is created and the call fails with
+`ExternalPurchaseUnavailableException` (`reason`: `storefront_disabled`,
+`program_unavailable`, `play_billing_unavailable`, …): hide your web checkout
+button. The billing programs need Play Billing 8.2+; `billdog-paywall` brings
+`com.android.billingclient:billing` 8.3.0.
+
+```kotlin
+// Default ExternalPurchasesMode.FOLLOW_DASHBOARD (your app's compliance setting)
+BillDog.configure(
+    this, "YOUR_API_KEY",
+    config = BillDogConfig(apiKey = "YOUR_API_KEY", externalPurchases = ExternalPurchasesMode.OFF),
+)
+```
+
+Full guide: [billdog.io/docs/web-checkout](https://billdog.io/docs/web-checkout#external-purchase-rules).
+
 ---
 
 ## ✅ Requirements
