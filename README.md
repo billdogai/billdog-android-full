@@ -6,7 +6,7 @@
 
 ![Maven Central](https://img.shields.io/maven-central/v/io.billdog/billdog-core?label=version)
 ![Platform](https://img.shields.io/badge/platform-Android-3DDC84?logo=android&logoColor=white)
-![minSdk](https://img.shields.io/badge/minSdk-21-orange)
+![minSdk](https://img.shields.io/badge/minSdk-23-orange)
 ![Maven Central](https://img.shields.io/badge/Maven%20Central-io.billdog-blue?logo=apachemaven)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![Docs](https://img.shields.io/badge/docs-billdog.io%2Fdocs%2Fandroid-black)](https://billdog.io/docs/android)
@@ -27,7 +27,7 @@ BillDog uses a **highly modular architecture** — pull in only what you need to
 billdog                  → Full-suite umbrella; bundles the core modules in one dependency
 billdog-core             → Shared foundation, customer identity, and custom billing APIs
 billdog-auth             → Native auth, hosted auth cards, and session management
-billdog-paywall          → Paywall presentation engine and offer/product resolution
+billdog-paywall          → Google Play Billing: store products, purchases and restores
 billdog-compose          → Jetpack Compose native paywall renderer
 billdog-webview          → Fallback HTML/CSS paywall renderer
 billdog-analytics        → Event tracking, autocapture, and user property updates
@@ -38,7 +38,7 @@ billdog-survey           → Headless survey engine with branching logic
 billdog-survey-compose   → Jetpack Compose survey UI
 billdog-inappmessages    → Trigger-based in-app banners, dialogs, and modals
 billdog-notifications    → Push notification manager & deep-link routing
-billdog-virtual-currency → Server-synced wallet balance and drops
+billdog-virtual-currency → Server-synced wallet balances
 billdog-bom              → Bill of Materials for version alignment
 ```
 
@@ -82,6 +82,9 @@ dependencyResolutionManagement {
 dependencies {
     // Core + native Compose paywalls (pulls in billdog-core automatically)
     implementation("io.billdog:billdog-compose:1.2.1-beta.1")
+    // Google Play Billing. billdog-compose does not include it: without this
+    // line every purchase fails.
+    implementation("io.billdog:billdog-paywall:1.2.1-beta.1")
 
     // Optional feature modules
     implementation("io.billdog:billdog-auth:1.2.1-beta.1")
@@ -102,48 +105,36 @@ Import the BOM to align all module versions and omit them on each dependency:
 dependencies {
     implementation(platform("io.billdog:billdog-bom:1.2.1-beta.1"))
     implementation("io.billdog:billdog-compose")
+    implementation("io.billdog:billdog-paywall")   // Google Play Billing
     implementation("io.billdog:billdog-analytics")
 }
 ```
-
-<details>
-<summary>Alternative: GitHub Packages</summary>
-<br>
-
-The same artifacts are also mirrored to this repo's GitHub Packages registry. It requires a GitHub Personal Access Token with `read:packages` even to download, so **Maven Central above is the recommended path**. If you specifically need the GitHub Packages mirror:
-
-```kotlin
-// settings.gradle.kts
-maven {
-    url = uri("https://maven.pkg.github.com/billdogai/billdog-android-full")
-    credentials {
-        username = providers.gradleProperty("gpr.user").orNull ?: System.getenv("GITHUB_ACTOR")
-        password = providers.gradleProperty("gpr.key").orNull ?: System.getenv("GITHUB_TOKEN")
-    }
-}
-```
-
-with `gpr.user` / `gpr.key` (your PAT) in `~/.gradle/gradle.properties`.
-
-</details>
 
 ---
 
 ## ⚡ Quick start
 
-Initialize once, in your `Application`:
+Initialize once, in your `Application`, with your project's **public** key (`bd_public_test_…` or `bd_public_live_…`):
 
 ```kotlin
 import android.app.Application
+import io.billdog.analytics.BillDogAnalytics
 import io.billdog.core.BillDog
 
 class MyApp : Application() {
     override fun onCreate() {
         super.onCreate()
         BillDog.configure(this, "YOUR_API_KEY")
+
+        // use and initializeAutoTracking are both needed, or every event is dropped
+        val analytics = BillDogAnalytics()
+        BillDog.use(analytics)
+        analytics.initializeAutoTracking(this)
     }
 }
 ```
+
+Name the class in `AndroidManifest.xml` (`<application android:name=".MyApp" …>`), or it never runs.
 
 Then, anywhere in your app:
 
@@ -151,16 +142,28 @@ Then, anywhere in your app:
 // Track a product / analytics event
 BillDog.trackEvent("checkout_started", mapOf("plan" to "pro"))
 
-// Read entitlements for a product
-val entitlements = BillDog.entitlementsForProduct("premium_monthly")
+lifecycleScope.launch {
+    // After your own sign-in. Use an id like user_<uuid>, the same one on every device.
+    BillDog.logIn("user_3f2b8c1e-5d47-4a90-9b6e-2c7f10a8d934")
+        .onFailure { Log.w("BillDog", "Login failed", it) }   // retry before you sell anything
 
-// Preload paywalls for snappy presentation
+    // Check access
+    val hasPremium = BillDog.getCustomerInfo().getOrNull()?.hasEntitlement("premium") == true
+}
+
+// Preload paywalls, by PLACEMENT name
 BillDog.preloadPaywalls(listOf("onboarding", "settings_upsell"))
-
-// End the session / clear identity
-BillDog.logOut()
-BillDog.reset()
 ```
+
+```kotlin
+// When the user signs out. Also lock paid features in your own UI: offline, the
+// SDK sends no update.
+BillDog.logOut()
+```
+
+If your app must ask for consent first, call `BillDog.setConsentRequired(true)` before `configure`, then `BillDog.setConsentGiven(userAccepted)` with the user's own answer. With a `minSdk` below 26, that also needs [core library desugaring](https://developer.android.com/studio/write/java8-support#library-desugaring).
+
+Before you sell, connect Google Play and attach your products to an entitlement ([Google Play setup](https://billdog.io/docs/play-store-setup)). Until then a customer can pay and get no access. Purchase and restore samples: [Android guide](https://billdog.io/docs/android).
 
 Paywalls render through **`billdog-compose`** (the `PaywallScreen` composable / `presentPaywall(...)`) or the **`billdog-webview`** fallback renderer.
 
@@ -175,7 +178,7 @@ not end in a redeemed token is `web_checkout_failed` with a `reason`.
 
 ### Web checkout
 
-`BillDog.purchaseViaWeb(context, productId, appUserId)`, a paywall's web
+`BillDog.purchaseViaWeb(activity, productId, appUserId)`, a paywall's web
 checkout and a paywall's custom checkout follow Google Play's external purchase
 rules. Google Play needs a billing program for every link-out, the US included,
 so web checkout is unavailable until you enrol in Play Console and BillDog
@@ -202,8 +205,8 @@ Full guide: [billdog.io/docs/web-checkout](https://billdog.io/docs/web-checkout#
 
 ## ✅ Requirements
 
-- **minSdk 21** (Android 5.0+)
-- **Java 17** toolchain
+- **minSdk 23** (Android 6.0+): Google Play Billing needs it
+- **JDK 17**, with `jvmTarget` 17 in your app module
 - Jetpack Compose (for `billdog-compose` / `billdog-survey-compose`)
 
 ---
@@ -215,7 +218,7 @@ Full guide: [billdog.io/docs/web-checkout](https://billdog.io/docs/web-checkout#
 | `billdog` | Full-suite umbrella |
 | `billdog-core` | Identity + billing foundation |
 | `billdog-auth` | Native authentication and session management |
-| `billdog-paywall` | Paywall engine |
+| `billdog-paywall` | Google Play Billing |
 | `billdog-compose` | Compose paywall renderer |
 | `billdog-webview` | HTML/CSS paywall renderer |
 | `billdog-analytics` | Events + user properties |
@@ -232,7 +235,7 @@ Full guide: [billdog.io/docs/web-checkout](https://billdog.io/docs/web-checkout#
 
 ## 🔗 Eng edition
 
-The `io.billdog:billdog-eng` suite is published separately at **[billdog-android-eng](https://github.com/billdogai/billdog-android-eng)**. It resolves its shared dependencies from **this** registry, so Eng consumers add **both** Maven URLs. `billdog-eng` and the full `billdog` umbrella are mutually exclusive — use one or the other.
+`io.billdog:billdog-eng` is on Maven Central too: see **[billdog-android-eng](https://github.com/billdogai/billdog-android-eng)**. Use it or the full `billdog` suite, never both.
 
 ---
 
